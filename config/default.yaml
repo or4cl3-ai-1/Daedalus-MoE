@@ -1,0 +1,21 @@
+model:
+  hidden_size: 4096
+  expert_dim: 2048
+  risk_dim: 16
+  vision_dim: 256
+  summary_dim: 256
+  top_k: 2
+  max_passes: 2
+  fas_threshold: 0.75
+  max_seq_len: 8192
+
+training:
+  stage1_epochs: 2
+  stage2_epochs: 3
+  stage3_epochs: 1
+  lr_stage1: 2.0e-5
+  lr_stage2: 8.0e-6
+  lr_stage3: 3.0e-6
+  batch_size: 4
+  grad_accum: 8
+  precision: bf16
