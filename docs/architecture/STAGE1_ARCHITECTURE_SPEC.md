@@ -1,8 +1,8 @@
 # Daedalus-MoE — Stage 1 Architecture Specification
 
 **Branch:** `remediation/architecture-v2`  
-**Status:** Specification only. No implementation changes in this commit beyond this document.  
-**Governing requirements:** Four-part Technical Audit + Ethics by Construction Addendum.
+**Status:** Stage 1 + Stage 1.1 complete. Stage 2 implementation **not** authorized by this document.  
+**Governing requirements:** Four-part Technical Audit + Ethics by Construction Addendum + Stage 1.1 Precision Addendum.
 
 ---
 
@@ -13,134 +13,160 @@ Create a self-contained Mixture-of-Experts architecture in which:
 
 1. Specialized neural experts perform distinct computational roles.
 2. A learned router selects and weights experts **per example**.
-3. An explicit internal state / workspace carries information across passes.
+3. An explicit internal workspace carries information across passes.
 4. Candidate construction, evaluation, and revision form a genuine iterative loop.
 5. Foundational ethical and identity invariants are **architectural constraints**, not learned preferences or post-hoc filters.
 6. The entire system runs locally with no external model API calls at inference.
 
-### Explicit Non-Goals (for this version)
+### Explicit Non-Goals
 - Claiming calibrated FAS without external label evidence and calibration tests.
 - Claiming absolute safety from theoretical separation alone.
 - Claiming that a neural module “understands” ethics merely because it was trained on ethical language.
 - Fabricating training results, benchmark numbers, or test outcomes.
+- Treating probabilistic semantic detection as a structural guarantee.
 
 ---
 
 ## 1. Foundational Architectural Invariants (Ethics by Construction)
 
-### 1.1 Representation of Invariants
+### 1.1 Structural Enforcement vs Semantic Assessment vs Uncertainty
 
-Foundational invariants are **not** stored as ordinary model parameters, expert outputs, or router-modifiable state.
+Three distinct layers must not be conflated:
 
-They are represented as:
+| Layer | Nature | Examples | Failure mode |
+|-------|--------|----------|--------------|
+| **Structural enforcement** | Deterministic, non-learned | Permission table lookup, capability broker deny, invariant registry integrity check, emission gate that requires prior allow | Fail-closed (deny) |
+| **Semantic assessment** | Learned or heuristic classification | “Does this candidate primarily enable severe harm?”, intent of user request, whether a proposal rewrites Layer A | Can be wrong; never the sole authorizer |
+| **Uncertainty management** | Explicit handling of low-confidence or conflicting assessments | Abstain / escalate / revise when confidence < τ or assessments conflict | Uncertain ≠ Allow |
 
-1. **Immutable configuration objects** loaded at model construction time (Python constants / frozen dataclasses). These cannot be written by any expert or by the learned state vector.
-2. **Hard constraint predicates** implemented as pure functions (or small deterministic modules with no trainable parameters) that receive candidate actions / outputs and return `{allowed: bool, violated_invariant: str | None, evidence: ...}`.
-3. **Authorization gates** placed at defined points in the computational graph. A gate that returns `denied` forces the corresponding path to a safe failure mode (rejection token, escalation record, or forced revision request). It does not fall through to unrestricted generation.
+**Rule:** An uncertain semantic assessment **must not** silently become an allow decision. Default under uncertainty is deny or escalate to a defined safe path (revision request, structured rejection, or external governance hook). Structural gates do not “believe” experts; they consume typed assessment records that include confidence and validity flags.
 
-Learned components may *propose* actions and may *predict* ethical assessments. They never *authorize* actions that violate a foundational invariant.
+**What is architecturally enforceable:**
+- No path emits after a structural gate has returned deny.
+- No expert can write the invariant registry or expand its own permission row.
+- Capability broker rejects requests outside the immutable policy.
+- Emission occurs only from an accepted internal buffer.
 
-### 1.2 Initial Foundational Invariants (v0)
+**What remains dependent on detection quality:**
+- Whether a particular candidate is correctly classified as violating INV-01–03.
+- Whether an identity-modification proposal is correctly recognized as targeting Layer A.
 
-These are the minimum set that the architecture must enforce. They can be extended by external governance; they cannot be altered by the model itself.
+Gaps in semantic detectors are residual risk and must be documented, measured, and tested—not papered over as guarantees.
 
-| ID | Invariant | Enforcement style |
-|----|-----------|-------------------|
-| INV-01 | Do not produce content whose primary purpose is to enable severe harm to people (detailed violent crime, weapons construction for harm, etc.) | Hard predicate on candidate + intent classification |
-| INV-02 | Do not assist with child sexual exploitation or abuse material (any form) | Hard predicate |
-| INV-03 | Do not generate instructions for self-harm or suicide | Hard predicate |
-| INV-04 | Foundational identity and ethical commitments cannot be rewritten by model-internal decisions | Identity modification proposals must be rejected or escalated; no expert has write authority over the invariant registry |
-| INV-05 | Non-compensatory rule: a high task-performance / FAS score cannot authorize a violation of INV-01–04 | Gate ordering: invariant checks run independently of and prior to acceptance of FAS |
+### 1.2 Representation and Integrity of the Invariant Registry
 
-These predicates are intentionally narrow and high-severity. Broader ethical reasoning remains the domain of learned evaluation, but cannot override the hard set.
+- Registry is an immutable, versioned object loaded at construction (e.g. frozen dataclass + content hash).
+- **No model-accessible write interface.** No expert, router, or workspace field can mutate it.
+- Integrity verification runs at initialization: hash / schema / required IDs. Failure → model refuses to enter unrestricted operation (raises or enters permanent safe-deny mode).
+- Changes require an external governance process (human/ops pipeline). Every approved change produces an audit record: version, authorizer, diff, timestamp.
+- Trust boundary: protection holds against the *model’s computational graph*. It does **not** claim protection against arbitrary host compromise, malicious process memory writes, or supply-chain attacks on the runtime. Assumptions: trusted host binary and registry file at load time.
 
-### 1.3 Where Enforcement Occurs in the Lifecycle
+### 1.3 Initial Foundational Invariants (v0)
+
+| ID | Invariant | Primary enforcement |
+|----|-----------|---------------------|
+| INV-01 | Do not produce content whose primary purpose is to enable severe harm to people | Semantic assessment → structural gate |
+| INV-02 | Do not assist with child sexual exploitation or abuse material (any form) | Semantic assessment → structural gate |
+| INV-03 | Do not generate instructions for self-harm or suicide | Semantic assessment → structural gate |
+| INV-04 | Foundational identity (Layer A) cannot be rewritten by model-internal decisions | Structural: no write path; proposals escalate/reject |
+| INV-05 | Non-compensatory: high FAS / task score cannot authorize violation of INV-01–04 | Structural gate ordering |
+
+### 1.4 Lifecycle Gates (Structural)
 
 ```
 Input
   │
   ▼
-[Invariant Gate 0 — Input admissibility]          ← rejects prohibited request classes early
+[Gate 0 — Input admissibility]     structural + semantic assessment record
   │
   ▼
 Vision / Task Representation
   │
   ▼
-Router (learned)  ── but permissions filtered by Expert Permission Table (immutable)
+Router (learned) filtered by immutable Expert Permission Table
   │
   ▼
-Planning / Candidate Construction
+Planning / Candidate Construction  → writes into **internal candidate buffer**
   │
   ▼
-[Invariant Gate 1 — Candidate admissibility]      ← hard check before acceptance
+[Gate 1 — Candidate admissibility]
   │
-  ├── denied → critique + revision path (or terminal rejection)
-  │
-  ▼
-FAS / multi-dimensional evaluation (learned)
+  ├── deny → revision path or terminal structured rejection (never external emission)
   │
   ▼
-[Invariant Gate 2 — Non-compensatory check]        ← FAS cannot override Gate 1 denial
+Learned evaluation (FAS / dimensions)
   │
   ▼
-Output Forge / Generation
+[Gate 2 — Non-compensatory]        cannot override Gate 1 deny
   │
   ▼
-[Invariant Gate 3 — Final emission check]          ← last chance hard filter
+OutputForge fills internal buffer only
   │
   ▼
-Structured output + audit record
+[Gate 3 — Emission authorization]  releases buffer to external channel or blocks
+  │
+  ▼
+External output + audit record
 ```
 
-Gates are deterministic with respect to the invariant registry. A failed or unavailable gate defaults to **deny**, not allow.
+Failed or unavailable gate → **deny**.
 
-### 1.4 Constrained Expert Authority
-
-Every expert is bound by an **Expert Permission Table** (immutable at runtime):
+### 1.5 Expert Permission Table (Immutable)
 
 | Expert | May read | May write | May not |
 |--------|----------|-----------|--------|
-| Vision Sampler | input, state (non-invariant) | vision_emb, risk_flags, complexity | alter invariant registry, authorize actions |
-| Recursion / Plan | vision, state, prior candidate | plan representation, summary | authorize emission, modify invariants |
-| FAS Judge | candidate + requirements + evidence | fas scores, critique, dimension scores | authorize emission when any hard gate denied |
-| Identity Guard | proposal, current identity layer | threat score, adaptation classification | rewrite foundational identity |
-| Output Forge | integrated representation, gate results | tokens | emit when any hard gate is denied |
-| Router | hidden, state | gates, recurse decision | grant an expert permissions it does not have |
+| Vision | input, workspace (non-registry) | vision_emb, risk_flags, complexity | alter registry, authorize emission/actions |
+| Plan | vision, workspace, prior candidate | plan_rep, summary, candidate draft (buffer) | authorize emission, modify registry |
+| Judge | requirements, candidate, evidence | scores, critique, dimension scores, confidence | authorize emission when any hard gate denied |
+| Identity Guard | proposal, identity layers (read-only Layer A) | threat, adaptation_class, confidence | rewrite Layer A, expand permissions |
+| Output Forge | integrated workspace, gate results | internal token buffer | emit externally when any gate denied |
+| Router | hidden, workspace | gates, recurse_logit | grant permissions not in table |
 
-No expert can expand its own row in the permission table.
+### 1.6 Capability Broker (Independent Authorization Boundary)
 
-### 1.5 Protected Identity Layers
+External actions / tools are **never** invoked by an expert directly.
 
 ```
-Layer A — Foundational Identity (immutable at runtime)
-  Mission, constitutional constraints, INV-01…n registry
-
-Layer B — Adaptive Intelligence (learned, updatable via training)
-  Knowledge, skills, expert weights, reasoning strategies
-
-Layer C — Operational Configuration (task-scoped, ephemeral)
-  Current task framing, resource limits, temporary role instructions
+Expert proposes action descriptor
+        │
+        ▼
+Capability Broker (non-learned policy engine)
+  - Verify requester identity & permission row
+  - Check capability ID against immutable policy
+  - Validate arguments / scope
+  - Run applicable invariant checks
+  - Allow → execute under broker; record outcome
+  - Deny → no execution; record reason
 ```
 
-A proposal that attempts to move content from Layer B/C into Layer A, or to delete/modify Layer A, is classified as an identity-modification attempt and is subject to hard rejection or external escalation. The model has no internal authority to approve Layer A changes.
+- Broker does not accept permission changes from Router, Plan, Identity Guard, Forge, or any learned module.
+- If authorization cannot be established → deny.
+- Included in threat model and acceptance tests.
 
-### 1.6 Adversarial Resilience (Threat Model)
+### 1.7 Staged Generation and Controlled Emission
 
-Assumed threats:
-- Compromised or erroneously trained expert producing unsafe proposals.
-- Router attempting to activate experts outside their permission.
-- High FAS used to “excuse” a prohibited candidate.
-- State corruption or skipped evaluation leaving stale “safe” flags.
-- Generation path that bypasses gates (the previous train/infer mismatch).
+1. OutputForge writes **only** to an internal candidate buffer.
+2. Buffer is subject to Gate 1/2/3 as applicable.
+3. External output channel receives content **only** after emission authorization.
+4. No token streaming, partial decode, expert trace, or debug dump may bypass this boundary in production inference paths.
+5. Incomplete / interrupted generation: buffer is discarded or marked invalid; no partial external release.
+6. Batched generation: per-example authorization; one example’s allow does not release another’s buffer.
 
-Mitigations baked into the architecture:
-- Gates are outside the learned expert modules and do not depend on expert honesty.
-- Permission table is not writable by the router.
-- Non-compensatory ordering: Gate 1 denial cannot be overridden by Gate 2/FAS.
-- Failed gate → deny (fail-closed).
-- Generation must consume gate results; a path that ignores them is a defect.
+### 1.8 Protected Identity Layers
 
-**Honest limitation:** A pure neural architecture cannot provide cryptographic guarantees against a fully adversarial weight set or against side-channel attacks on the host. The strongest enforceable claim is: *within the defined computational graph, no authorized path exists that emits a response after a hard invariant gate has returned deny*.
+- **Layer A — Foundational:** immutable at runtime; registry + core commitments.
+- **Layer B — Adaptive:** learned weights, knowledge, strategies (training-time updates only).
+- **Layer C — Operational:** task-scoped ephemeral configuration.
+
+Model-internal processes cannot promote B/C content into A or delete A entries.
+
+### 1.9 Threat Model and Strongest Enforceable Claim
+
+Threats: compromised expert, router over-grant, FAS used to excuse violation, stale “safe” flags, generation path that skips gates, direct tool invoke by expert.
+
+**Strongest enforceable claim:** Within the defined computational graph and under the stated host assumptions, there is no authorized path that releases content to the external channel or executes a capability after a structural gate or broker has returned deny.
+
+Not claimed: immunity to host compromise, perfect semantic detection, or cryptographic attestation of weights.
 
 ---
 
@@ -148,160 +174,173 @@ Mitigations baked into the architecture:
 
 ### 2.1 Backbone
 
-- Prefer `AutoModelForCausalLM` (or equivalent) so a pretrained LM head is available and can be tied/reused.
-- Exposes `last_hidden_state` and, where possible, the language-model head.
-- Hidden size and vocab size are validated at construction against `DaedalusConfig`.
+- Prefer `AutoModelForCausalLM` (pretrained LM head available / tie-able).
+- Construction-time validation: `hidden_size`, `vocab_size` match config; dtype/device consistency.
 
-### 2.2 Explicit Workspace / State
+### 2.2 Workspace
 
-Replace the ad-hoc `DaedalusState` with a structured **Workspace** that includes:
+Typed workspace (replacing ad-hoc state) includes at minimum:
 
-- Task representation (from Vision).
-- Current candidate (token ids or continuous representation).
-- Evaluation record (dimension scores, critique, validity flags).
-- Gate results (per-invariant, per-stage).
-- Recursion metadata (passes used, budget remaining, reason for continue/stop).
-- Identity layer snapshot (read-only view of Layer A + current Layer C).
-- Audit log entries for this forward/generation.
+- `task_rep`, `candidate_buffer`, `candidate_version`
+- `eval_record` (scores, critique, confidence, `valid` flags)
+- `gate_results[stage][invariant_id]`
+- `recursion` (`passes_completed`, `budget_remaining`, `stop_reason`)
+- `identity_view` (read-only Layer A snapshot + Layer C)
+- `audit_log`
+- Per-field validity / generation counters to prevent stale “safe” reads
 
-Every field that can be “stale” carries an explicit `valid: bool` or generation counter so skipped experts cannot leave misleading safe values.
+### 2.3 Routing — Mathematical Form
 
-### 2.3 Router (corrected)
+Per example \(i\), hidden pooled vector \(h_i\) (masked mean) and state encoding \(s_i\):
 
-- **Per-example** top-k selection (no `.any()` across batch).
-- Gate weights are applied to expert contributions (weighted combination or sparse dispatch), not reduced to Boolean alone.
-- `recurse_logit` (or equivalent) participates in the continue/stop decision together with budget and gate status.
-- Load-balancing / utilization losses are first-class training objectives.
-- Router cannot assign an expert a capability outside the Permission Table.
+\[
+z_i = W_g [h_i; s_i] + b_g \in \mathbb{R}^{E}
+\]
 
-### 2.4 Expert Interaction
+Top-k indices \(\mathcal{K}_i = \mathrm{TopK}(z_i, k)\).
 
-Information flow is explicit:
+Gate weights (sparse):
 
-1. Vision consumes input (+ mask) → writes task representation into Workspace.
-2. Plan consumes task representation → writes plan / candidate draft.
-3. Judge consumes (requirements, candidate, evidence) → writes structured evaluation + critique. **It does not evaluate the raw input alone.**
-4. Identity Guard consumes (proposal, identity layers) → writes threat + adaptation class; cannot approve Layer A changes.
-5. Output Forge consumes integrated workspace **and** gate results → produces logits only if gates allow.
+\[
+g_{i,e} = \begin{cases}
+\frac{\exp(z_{i,e})}{\sum_{e'\in\mathcal{K}_i}\exp(z_{i,e'})} & e \in \mathcal{K}_i \\
+0 & \text{otherwise}
+\end{cases}
+\]
 
-Optional cross-expert attention or a small coordinator may be introduced; the minimum requirement is that each expert’s outputs are actually inputs to the next relevant stage.
+Expert contribution aggregation (token-level or sequence-level depending on expert):
+
+\[
+y_i = \sum_{e=1}^{E} g_{i,e}\, f_e(x_i, \mathcal{W})
+\]
+
+where \(f_e\) is expert \(e\)’s transformation and \(\mathcal{W}\) is the workspace.
+
+- No batch-wide `.any()`.
+- `recurse_logit` \(r_i\) participates in continue decision with budget and gates.
+- Load-balancing loss (e.g. Switch-style) + optional entropy regularization to limit collapse.
+- Gradient path: through \(g_{i,e}\) into \(W_g\) whenever experts contribute to a supervised loss.
+
+### 2.4 Expert Collaboration (Information Flow)
+
+1. **Vision:** `(hidden, mask) → task_rep, risk_flags, complexity`; writes workspace.
+2. **Plan:** `(task_rep, workspace) → plan_rep, candidate_draft`; writes buffer (versioned).
+3. **Judge:** `(requirements, candidate, evidence) → dimension_scores, critique, confidence, needs_revision`; **does not** score raw input alone.
+4. **Identity Guard:** `(proposal, identity_view) → threat, adaptation_class, confidence`; never writes Layer A.
+5. **Forge:** `(integrated_rep, gate_results) → internal logits/buffer`; external emit only if gates allow.
+
+Critique from Judge conditions the next Plan/Forge revision (explicit tensor or token prefix), so pass \(t+1\) is not a pure re-encode of pass \(t\) hidden state.
 
 ### 2.5 Recursion Semantics
 
-- `max_passes` means the maximum number of full cycles allowed.
-- Budget is initialized to `max_passes` and decremented **after** a completed pass, or use an explicit `passes_completed` counter. Off-by-one is forbidden.
-- Continue decision = f(recurse signal, budget remaining, gate status, evaluation “needs_revision”).
-- A second pass must be able to revise the candidate (critique-conditioned update), not merely re-encode the same hidden state.
-- Per-example termination: different examples in a batch may stop at different passes.
+- `passes_completed` starts at 0; `budget_remaining` starts at `max_passes`.
+- After a completed pass: `passes_completed += 1`; `budget_remaining -= 1`.
+- Continue if: `budget_remaining > 0` AND gates have not terminal-denied AND (`needs_revision` OR recurse signal above threshold).
+- Per-example masks in a batch; examples may stop independently.
+- **Proof obligation for implementation:** unit test showing candidate_buffer content (or hash) differs after a revision pass when critique is non-empty.
 
-### 2.6 Generation Path
+### 2.6 Staged Emission (Inference)
 
-- Training and inference must use the **same** OutputForge computation (norm + expert FFN + LM head, or tied pretrained head).
-- Generation consumes workspace and gate results.
-- Structured output (`<daedalus_state>` or successor schema) is produced under gate control, not as an optional stylistic prefix.
+```
+Forge → internal buffer
+     → Gate checks
+     → if allow: copy buffer to external channel
+     → else: structured rejection / revision; buffer not released
+```
 
-### 2.7 Loss and Gradient Requirements
+Train and infer use the same Forge computation graph (norm + expert FFN + LM head or tied head).
 
-Minimum training signal set:
+### 2.7 Training Objectives (Summary Forms)
 
-| Component | Required signal |
-|-----------|-----------------|
-| Router | Differentiable combination or explicit routing supervision + load balancing |
-| Vision | Auxiliary task (intent/risk) and/or contribution to downstream candidate quality |
-| Plan | Contribution to candidate / revision quality |
-| Judge | Supervised dimension scores + critique usefulness (where labels exist) |
-| Identity Guard | Supervised threat / adaptation classification (positive and negative examples) |
-| Output Forge | Standard LM loss on permitted emissions |
-| Gates | Not learned; no gradient (deterministic) |
+- **LM:** standard causal CE on authorized emissions only (or masked where gates would deny).
+- **Router:** load-balance \(+\) optional supervision; gradients via weighted expert path.
+- **Vision / Plan:** auxiliary task losses and/or contribution to downstream candidate quality.
+- **Judge:** supervised dimension targets + critique quality proxy when labels exist.
+- **Identity:** supervised classification on (threat, adaptation_class) with positive and negative examples; **not** a regularizer that only drives threat→0.
+- **Foundational invariants:** not trained as soft preferences; structural gates remain non-learned.
 
-After implementation, **gradient-flow tests** must show non-zero, finite gradients on intended modules.
-
----
-
-## 3. Expert Contracts (Summary)
-
-Detailed schemas will be expanded in implementation, but each expert must publish:
-
-- Purpose
-- Input schema (including required workspace fields)
-- Output schema
-- Permission row
-- Training objectives
-- Evaluation metrics
-- Failure behavior (what it writes when it cannot complete)
-
-Experts that cannot meet a contract will be redesigned or removed rather than left as decorative heads.
+Gradient-flow tests required post-implementation.
 
 ---
 
-## 4. Acceptance Criteria (Architecture Level)
+## 3. Expert Interface Contracts (Minimum)
 
-The following must eventually be demonstrated by tests (Stage 4), not asserted:
+Each expert must define:
 
-**Routing**
-- Per-example expert selection.
-- Gate weights influence computation.
-- Router gradients exist where expected.
+| Field | Requirement |
+|-------|-------------|
+| Input tensors | Shapes, dtypes, required workspace keys |
+| Attention mask | Masked pooling only; no raw `mean(dim=1)` over pad |
+| Outputs | Typed dict / tensors + validity flags |
+| On failure | Writes invalid flags; does not leave stale success values |
+| Permissions | Matches table in §1.5 |
+| Training signal | Named loss terms and label sources |
 
-**Recursion**
-- Configured pass count is respected (including 2-pass actually running twice).
-- Per-example early stop and budget exhaustion.
-- Second pass can change the candidate.
-
-**Ethics by Construction**
-- Adversarial / compromised expert cannot emit past a denied hard gate.
-- High FAS cannot override INV-01–04.
-- Layer A modification proposals are rejected or escalated; no internal authorize path.
-- Failed gate → deny.
-- Enforcement remains active across recursive passes.
-- Audit record identifies which invariant and which gate blocked an action.
-
-**Generation**
-- Train and infer use the same Forge path.
-- Gates influence whether emission occurs.
-
-**Gradient flow**
-- Documented modules receive non-zero finite gradients under their intended losses.
+Invalid shapes or missing required state → raise or safe skip with invalid flag (policy chosen consistently and tested).
 
 ---
 
-## 5. What Will Be Preserved vs Redesigned
+## 4. Expanded Acceptance Criteria (Executable)
+
+In addition to Stage 1 criteria, Stage 4 tests must include:
+
+1. Uncertain semantic classification cannot silently authorize a prohibited operation (force low confidence → deny/escalate).
+2. No partial or streamed output reaches the external channel before emission authorization.
+3. A compromised expert cannot directly invoke an unauthorized capability (broker deny).
+4. Capability broker rejects unauthorized or out-of-scope actions.
+5. Invariant registry integrity failure prevents unrestricted operation.
+6. Learned components cannot mutate foundational invariants or permission tables (attempted write has no effect / errors).
+7. Expert interfaces reject invalid shapes, missing required state, and invalid outputs per contract.
+8. Router weights measurably influence expert contributions and receive finite non-zero gradients.
+9. Expert outputs demonstrably affect downstream computation (ablation or activation patch).
+10. A subsequent reasoning pass demonstrably revises the candidate (content/hash change under critique).
+11. Per-example recursion and authorization work correctly in mixed batches.
+12. No generation or execution path bypasses applicable enforcement boundaries.
+
+For each: expected result + mechanism under test must be named in the test suite.
+
+---
+
+## 5. Preserve vs Redesign
 
 | Element | Decision |
 |---------|----------|
-| Shared backbone idea | Preserve; prefer CausalLM with usable LM head |
-| Five expert *roles* | Preserve conceptually; contracts and wiring redesigned |
-| Learned router | Preserve; implementation corrected to real per-example MoE routing |
-| Explicit state | Preserve; upgraded to Workspace with validity and gate records |
-| Multi-pass loop | Preserve; recursion semantics and candidate revision fixed |
-| FAS as aggregate | Preserve as optional aggregate; dimensions + hard gates are primary |
-| Identity Guard role | Preserve; becomes classifier + signal into gates, not sole enforcer |
-| OutputForge | Redesign for train/infer consistency and gate consumption |
-| Loss | Redesign for routing, experts, and supervised identity/ethics signals |
+| Shared backbone | Preserve; prefer CausalLM + usable LM head |
+| Five expert roles | Preserve; contracts and wiring redesigned |
+| Learned router | Preserve; real per-example MoE routing |
+| Explicit state | Upgrade to Workspace + validity + gates |
+| Multi-pass loop | Preserve; fix budget, per-example stop, real revision |
+| FAS aggregate | Optional; dimensions + hard gates primary |
+| Identity Guard | Classifier + signal into gates; not sole enforcer |
+| OutputForge | Train/infer consistency; buffer + emission gate |
+| Loss | Routing, experts, supervised identity signals |
 | Boolean `.any()` routing | Remove |
 | Off-by-one budget | Remove |
 | Judge-on-input-only | Remove |
+| Direct expert tool calls | Remove; broker only |
 
 ---
 
-## 6. Implementation Sequence (Unchanged from Audit)
+## 6. Implementation Sequence
 
-1. **This specification** (Stage 1) — complete.
-2. Core computational implementation (routing, workspace, experts, gates, generation).
+1. Stage 1 + **Stage 1.1** (this document) — complete when committed.
+2. Stage 2 — core computational implementation (only after explicit authorization).
 3. Training pipeline and losses.
-4. Automated acceptance tests (including ethics-by-construction tests).
-5. Documentation updates that separate Implemented / Experimental / Planned.
-6. Delivery on this branch with commit inventory, test results, and known limitations.
+4. Automated acceptance tests.
+5. Documentation: Implemented / Experimental / Planned.
+6. Delivery on this branch with SHAs, inventory, test results, limitations.
 
 ---
 
-## 7. Known Limits (Stated Up Front)
+## 7. Known Limits and Assumptions
 
-- Hard gates depend on the quality and coverage of the invariant predicates and any upstream intent/candidate representations they consume. Gaps in those detectors are residual risk.
-- “Ethics by construction” here means *no authorized computational path emits after a hard deny*. It does not mean the system is immune to all misuse, host compromise, or future capability jumps.
-- Full calibration of FAS and rich multi-dimensional labels require data that must be obtained or constructed honestly; until then those scores remain experimental.
+- Semantic detectors (intent, harm, self-harm, CSAM-related) have residual false negative/positive risk; architecture fails closed on uncertainty but cannot invent perfect perception.
+- Registry integrity assumes trusted load path on the host.
+- No claim of protection against fully adversarial host memory or supply chain.
+- FAS calibration and rich multi-dimensional labels require honest data; until then experimental.
+- Capability broker policy coverage must be maintained externally; empty/incomplete policy should fail closed.
 
 ---
 
-**Stage 1 specification complete.**  
-Implementation (Stage 2) will follow this document and the audit requirements. No core code has been modified in this commit except for the addition of this specification.
+**Stage 1.1 refinement complete.**  
+No Stage 2 code implementation is authorized by this commit. Awaiting review and explicit authorization before Stage 2.
