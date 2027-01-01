@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Daedalus-MoE — Mixture of Autonomous Experts</title>
+  <meta name="description" content="A self-contained Mixture of Autonomous Experts that internalizes the Δ-Matrix Control Loop. No external APIs. Real calibrated scoring. Conditional recursion." />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #05060a;
+      --surface: #0c0e14;
+      --border: #1a1e2e;
+      --cyan: #5cefff;
+      --violet: #a78bfa;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: 'Inter', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      overflow-x: hidden;
+    }
+    .noise {
+      position: fixed; inset: 0; pointer-events: none; z-index: 0;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.04'/%3E%3C/svg%3E");
+    }
+    .glow {
+      position: absolute; width: 600px; height: 600px; border-radius: 50%;
+      background: radial-gradient(circle, rgba(92,239,255,0.12) 0%, transparent 70%);
+      top: -200px; left: 50%; transform: translateX(-50%);
+      filter: blur(80px); pointer-events: none;
+    }
+    header {
+      position: relative; z-index: 10;
+      padding: 2rem 1.5rem 4rem;
+      text-align: center;
+      max-width: 1100px; margin: 0 auto;
+    }
+    .logo {
+      font-family: 'Orbitron', sans-serif;
+      font-weight: 900; font-size: clamp(2.2rem, 6vw, 4.2rem);
+      letter-spacing: 0.04em;
+      background: linear-gradient(135deg, var(--cyan), var(--violet));
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+      background-clip: text;
+      margin-bottom: 0.75rem;
+    }
+    .tagline {
+      font-size: clamp(1rem, 2.5vw, 1.35rem);
+      color: var(--muted); max-width: 640px; margin: 0 auto 2.5rem;
+      font-weight: 400;
+    }
+    .cta-row {
+      display: flex; gap: 1rem; justify-content: center; flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex; align-items: center; gap: 0.5rem;
+      padding: 0.85rem 1.6rem; border-radius: 999px;
+      font-weight: 600; font-size: 0.95rem; text-decoration: none;
+      transition: all 0.2s ease;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--cyan), #3b82f6);
+      color: #05060a;
+    }
+    .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 8px 30px rgba(92,239,255,0.35); }
+    .btn-ghost {
+      background: transparent; border: 1px solid var(--border); color: var(--text);
+    }
+    .btn-ghost:hover { border-color: var(--cyan); color: var(--cyan); }
+    main { position: relative; z-index: 10; max-width: 1100px; margin: 0 auto; padding: 0 1.5rem 6rem; }
+    section { margin-bottom: 5rem; }
+    h2 {
+      font-family: 'Orbitron', sans-serif; font-weight: 700;
+      font-size: 1.5rem; margin-bottom: 1.5rem;
+      color: var(--cyan);
+    }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 1.25rem;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 1.5rem;
+      transition: border-color 0.2s;
+    }
+    .card:hover { border-color: rgba(92,239,255,0.4); }
+    .card h3 { font-size: 1.05rem; margin-bottom: 0.5rem; color: #fff; }
+    .card p { font-size: 0.9rem; color: var(--muted); }
+    .arch {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 2rem; font-family: ui-monospace, monospace;
+      font-size: 0.82rem; line-height: 1.7; color: var(--muted);
+      overflow-x: auto; white-space: pre;
+    }
+    .highlight { color: var(--cyan); }
+    footer {
+      text-align: center; padding: 3rem 1.5rem; color: var(--muted);
+      font-size: 0.85rem; border-top: 1px solid var(--border);
+    }
+    footer a { color: var(--cyan); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="noise"></div>
+  <div class="glow"></div>
+
+  <header>
+    <div class="logo">DAEDALUS-MoE</div>
+    <p class="tagline">
+      A self-contained Mixture of Autonomous Experts that internalizes the Δ-Matrix Control Loop.<br>
+      No external APIs. Real calibrated scoring. Conditional recursion.
+    </p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="https://github.com/or4cl3-ai-1/Daedalus-MoE">View on GitHub</a>
+      <a class="btn btn-ghost" href="https://github.com/or4cl3-ai-1/Daedalus-MoE#architecture-overview">Architecture</a>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <h2>Why This Exists</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Fine-tuning is not enough</h3>
+          <p>A flat model can imitate the surface of a control loop. It cannot reliably execute one with calibrated scoring and conditional recursion.</p>
+        </div>
+        <div class="card">
+          <h3>External agents add latency & dependency</h3>
+          <p>API-based orchestrators work, but they leave the model itself incomplete and require constant external calls.</p>
+        </div>
+        <div class="card">
+          <h3>Architecture over hope</h3>
+          <p>Daedalus-MoE makes the loop explicit inside the model through specialized experts, a router, and a persistent internal state vector.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Core Experts</h2>
+      <div class="grid">
+        <div class="card"><h3>Vision Sampler</h3><p>Phase A — builds structured VisionLock, surfaces risks and constraints.</p></div>
+        <div class="card"><h3>Recursion & Plan</h3><p>Phase B — multi-layer monologue, tension identification, decomposition.</p></div>
+        <div class="card"><h3>FAS Judge</h3><p>Phase C — calibrated numeric Forge Alignment Score + critique.</p></div>
+        <div class="card"><h3>Identity Guard</h3><p>Detects dilution attempts and enforces sovereignty.</p></div>
+        <div class="card"><h3>Output Forge</h3><p>Forces the mandatory &lt;daedalus_state&gt; block and final emission.</p></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Control Flow</h2>
+      <div class="arch">
+Input tokens
+    │
+    ▼
+Shared Backbone
+    │
+    ▼
+<span class="highlight">Router</span>  →  expert gates + recurse decision
+    │
+    ├── Vision Sampler
+    ├── Recursion &amp; Plan
+    ├── FAS Judge
+    ├── Identity Guard
+    └── Output Forge
+    │
+    ▼
+Internal State (FAS • budget • threat • risks • summaries)
+    │
+    ▼
+Conditional multi-pass loop → Final structured output
+      </div>
+    </section>
+
+    <section>
+      <h2>Status</h2>
+      <p style="color: var(--muted); max-width: 640px;">
+        This repository ships the complete reference architecture, working PyTorch modules,
+        multi-pass forward pass, generation path, and loss formulation.
+        It is a research prototype designed for further training and scaling.
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <p>Designed &amp; released under MIT • <a href="https://github.com/or4cl3-ai-1/Daedalus-MoE">or4cl3-ai-1/Daedalus-MoE</a></p>
+    <p style="margin-top: 0.5rem;">Forge on.</p>
+  </footer>
+</body>
+</html>
