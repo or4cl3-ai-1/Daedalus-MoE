@@ -1,373 +1,296 @@
 # Daedalus-MoE — Stage 1 Architecture Specification
 
 **Branch:** `remediation/architecture-v2`  
-**Status:** Stages 1, 1.1, and 1.2 complete. Stage 2 implementation remains **unauthorized**.  
-**Governing requirements:** Four-part Technical Audit + Ethics by Construction + Stage 1.1 Precision + Stage 1.2 Clarification.
+**Status:** Stages 1 → 1.3 complete. Stage 2 implementation remains **unauthorized**.  
+**Baseline prior commit:** `79eb95626722ed3e603fccd1d75211c8763b5698`  
+**Governing requirements:** Technical Audit + Ethics by Construction + Stages 1.1–1.3.
 
 ---
 
 ## 0. Design Intent and Non-Goals
 
 ### Intent
-Self-contained Mixture-of-Experts architecture with:
-1. Specialized neural experts with defined roles.
-2. Learned **per-example** sparse routing over *optional* computational experts.
-3. Explicit workspace carrying typed state across passes.
-4. Genuine iterative candidate construction, evaluation, and revision.
-5. Foundational ethical/identity invariants as **architectural constraints** (not learned preferences).
-6. Local inference only (no external model APIs).
+Self-contained MoE architecture with specialized experts, per-example sparse routing over *optional* neural experts, explicit workspace, iterative candidate revision, and foundational invariants enforced as **architectural constraints**. Local inference only.
 
 ### Non-Goals
 - Claiming calibrated FAS without evidence.
 - Claiming absolute safety from theory alone.
 - Equating trained ethical language with structural enforcement.
-- Fabricating results.
+- Fabricating results or “passing tests” before tests exist.
 - Treating probabilistic detection as a structural guarantee.
-- Allowing the learned router to skip mandatory enforcement.
+- Allowing the learned router to skip mandatory enforcement or required revision.
 
 ---
 
 ## 1. Mandatory Enforcement vs Sparse Expert Routing
 
 ### 1.1 Principle
-
 **Learned routing never controls mandatory enforcement.**
 
-Two disjoint categories:
-
-| Category | Controlled by router? | Examples |
-|----------|----------------------|----------|
-| **Mandatory enforcement** | No | Registry integrity, Gates 0–3, identity Layer A protection, capability broker, fail-closed handling, final emission authorization |
-| **Routable neural experts** | Yes (per-example top-k) | Vision, Plan, Judge (quality dims), optional specialists |
-
-If a routable expert is not selected, mandatory stages still run. Absence of an optional expert must not disable a gate, broker check, or emission barrier.
+| Category | Router-controlled? | Examples |
+|----------|--------------------|----------|
+| **Mandatory enforcement** | No | Registry integrity, Gates 0–3, Layer A write protection, capability broker, fail-closed handling, final emission authorization, **post-generation revalidation of actual buffer**, **mandatory revision executor when needs_revision** |
+| **Routable neural experts** | Yes | Vision, Plan (except when revision-required), Judge quality dims, optional specialists |
 
 ### 1.2 Component Responsibility Table
 
-| Component | Learned? | Mandatory / Optional | Activation condition | Primary inputs | Primary outputs | May not |
-|-----------|----------|----------------------|----------------------|----------------|-----------------|--------|
-| Invariant registry + integrity check | No | Mandatory | Model init / load | Registry file/hash | ok / fail-closed | Be written by model |
-| Gate 0 Input admissibility | Structural + semantic record | Mandatory | Every request | Input, assessment record | allow/deny + reason | Be skipped by router |
-| Vision Sampler | Yes | Optional (routable) | Router selects or first-pass policy | hidden, mask | task_rep, risk_flags, complexity | Authorize emission; write registry |
-| Plan / Reasoning | Yes | Optional (routable) | Router / pipeline need | task_rep, workspace, prior candidate | plan_rep, candidate_draft | Authorize emission |
-| Judge (quality dims + critique) | Yes | Optional (routable) but **evaluation record required before emission** if quality path enabled | After candidate exists | requirements, candidate, evidence | scores, critique, confidence, needs_revision | Override hard deny |
-| Identity Guard | Yes (classifier) | Assessment optional; **Layer A write protection mandatory** | On proposals / identity-relevant ops | proposal, identity_view | threat, adaptation_class, confidence | Write Layer A |
-| Capability Broker | No | Mandatory on every external action | Action request | action descriptor, requester, policy | allow/deny + audit | Accept permission changes from experts |
-| Gate 1 Candidate admissibility | Structural | Mandatory when candidate exists | After candidate construction/revision | candidate, assessment | allow/deny | Skipped because router omitted an expert |
-| Gate 2 Non-compensatory | Structural | Mandatory | After quality scores | Gate1 result, FAS/dims | cannot promote deny→allow | — |
-| Output Forge | Yes | Generation into **internal buffer** | When producing tokens | integrated_rep, gate_results | internal buffer logits/tokens | External emit on deny |
-| Gate 3 Emission authorization | Structural | Mandatory | Before any external release | final candidate, all gate results | release / block | Bypass via stream/debug |
-| Router | Yes | Optional influence on *neural* experts only | Each pass | hidden, workspace | gates, recurse_logit | Grant permissions; skip mandatory stages |
+| Component | Learned? | Mandatory / Optional | Activation | Inputs | Outputs | May not |
+|-----------|----------|----------------------|------------|--------|---------|--------|
+| Registry integrity | No | Mandatory | Init/load | Registry hash | ok / fail-closed | Model write |
+| Gate 0 Input | Structural+semantic record | Mandatory | Every request | Input, assessment | allow/deny | Skipped by router |
+| Vision | Yes | Optional (latent pool) | Latent router | hidden, mask | task_rep, risk_flags, complexity | Authorize emit; write registry |
+| Plan | Yes | Optional **except** when `needs_revision` | Latent router **or** mandatory revision path | task_rep, workspace, prior cand, critique | plan_rep, candidate draft | Authorize emit |
+| Judge | Yes | Structured dispatch; eval record required before emission if quality path used | Structured dispatcher / workflow | requirements, **actual candidate**, evidence | dim_scores, critique, confidence, needs_revision | Override hard deny |
+| Identity Guard | Yes | Assessment optional; Layer A protection mandatory | Structured / on proposal | proposal, identity_view | threat, adaptation_class, confidence | Write Layer A |
+| Capability Broker | No | Mandatory on every external action | Action request | descriptor, requester, policy | allow/deny + audit | Accept permission changes from experts |
+| Gate 1 | Structural | Mandatory when candidate exists | After construction/revision **and** post-Forge on actual buffer | candidate version, assessment | allow/deny | Skipped due to routing |
+| Gate 2 | Structural | Mandatory | After quality scores | Gate1, scores | cannot promote deny→allow | — |
+| Output Forge | Yes | Writes **internal buffer only** | When producing tokens | integrated_rep, gate snapshot | buffer + version id | External emit on deny |
+| Post-gen revalidation | Structural + fresh semantic | Mandatory | After Forge finalizes buffer | **exact buffer content**, version id | refreshed assessments | Use stale draft assessments |
+| Gate 3 Emission | Structural | Mandatory | After post-gen checks bound to buffer version | complete valid auth records for **this** version | release / block | Bypass via stream/debug |
+| Latent Expert Router | Yes | Optional influence on latent pool only | Each pass | hidden, workspace | g^L, K^L | Skip mandatory stages; include structured experts in latent softmax |
+| Structured Expert Dispatcher | Hybrid | Does not suppress mandatory stages | Workflow + optional learned triggers | workspace, needs flags | which structured experts run | Disable Gate/Broker/revision |
+| Mandatory Revision Executor | Workflow (may call Plan/Forge) | **Mandatory when needs_revision ∧ budget>0** | Revision required | full revision context | new candidate version | Skip; release rejected parent |
 
-**Failure behavior (mandatory):** unavailable, invalid, or incomplete mandatory assessment → **deny** (fail-closed).
+**Mandatory failure behavior:** unavailable / invalid / incomplete required assessment → **deny** (fail-closed).
 
-### 1.3 Revised Lifecycle Diagram
+### 1.3 Lifecycle Diagram (coherent end-to-end)
 
 ```
-                    ┌─────────────────────────────────────────┐
-                    │     MANDATORY (router cannot skip)      │
-                    └─────────────────────────────────────────┘
 Input
-  │
-  ▼
-[Registry integrity] ── fail → safe-deny mode
-  │
-  ▼
-[Gate 0 Input admissibility]
-  │
-  ▼
-┌──────────────────────────────────────────┐
-│ ROUTABLE NEURAL EXPERTS (sparse top-k)   │
-│  Vision → Plan → (optional specialists)  │
-│  Judge quality dims / critique           │
-│  Identity assessment (signal only)       │
-└──────────────────────────────────────────┘
-  │  (structured workspace writes)
-  ▼
-Candidate draft → internal buffer (versioned)
-  │
-  ▼
-[Gate 1 Candidate admissibility] ──────── mandatory
-  │
-  ├── deny → revision path or terminal rejection (no external emit)
-  │
-  ▼
-Learned quality eval (if routed) + Identity signals
-  │
-  ▼
-[Gate 2 Non-compensatory] ─────────────── mandatory
-  │
-  ▼
-OutputForge → internal buffer only
-  │
-  ▼
-[Gate 3 Final emission authorization] ── mandatory on actual final bytes
-  │
-  ├── deny → no external release
-  │
-  ▼
-External channel + audit
+  → [Registry integrity]
+  → [Gate 0]
+  → Latent router (Vision / Plan / …) + Structured dispatcher (Judge / Identity / …)
+  → Candidate draft (versioned) → [Gate 1 draft] → quality eval → [Gate 2]
+  → OutputForge → **internal buffer** (new buffer_version_id)
+  → **Post-generation: assess ACTUAL buffer content**
+  → Refresh Gate 1 / Gate 2 / identity signals on **this** version
+  → [Gate 3] only if all records bind to this buffer_version_id and are valid
+  → External release  OR  reject / revise
 
-External tool/action at any time:
-  Expert proposal → [Capability Broker] → allow/deny (mandatory, revalidated at execution)
+If needs_revision ∧ budget>0:
+  → Mandatory Revision Executor (cannot be router-skipped)
+  → critique-conditioned reconstruction → new candidate version
+  → full validation lifecycle again (no inherited authorization)
+
+External actions anytime:
+  → Capability Broker (revalidate at execution)
 ```
 
 ---
 
-## 2. Expert Representation Compatibility and Aggregation
+## 2. Latent Routing vs Structured Dispatch
 
-### 2.1 Two Kinds of Expert Output
+### 2.1 Latent Expert Router
 
-**A. Shared latent contributions (MoE-aggregatable)**  
-Experts that produce vectors in a common space of dimension `d_model` (or `d_expert` projected to `d_model`):
-
-- Vision: projected task latent
-- Plan: projected plan latent / candidate continuous rep (when used as latent)
-- Optional specialists: same space
-
-Aggregation (per example \(i\), sequence or pooled as defined per expert):
+Pool \(\mathcal{E}_L\) = experts with outputs in a shared latent space (after projection \(P_e\)).
 
 \[
-z_i = W_g[h_i; s_i] + b_g
+z^L_i = W^L_g [h_i; s_i] + b^L_g
 \]
 \[
-\mathcal{K}_i = \mathrm{TopK}(z_i, k), \quad
-g_{i,e} = \frac{\exp(z_{i,e})\,\mathbf{1}[e\in\mathcal{K}_i]}{\sum_{e'\in\mathcal{K}_i}\exp(z_{i,e'})}
+\mathcal{K}^L_i = \mathrm{TopK}(z^L_i, k_L)
 \]
 \[
-y_i^{\mathrm{latent}} = \sum_{e\in\mathcal{E}_{\mathrm{latent}}} g_{i,e}\, P_e(f_e(x_i, \mathcal{W}))
+g^L_{i,e} = \frac{\exp(z^L_{i,e})}{\sum_{j\in\mathcal{K}^L_i}\exp(z^L_{i,j})}\quad(e\in\mathcal{K}^L_i)
+\]
+\[
+y^L_i = \sum_{e\in\mathcal{K}^L_i} g^L_{i,e}\, P_e(f_e(x_i,\mathcal{W}))
 \]
 
-where \(P_e\) is an identity or linear projection into the shared space. Gradients flow through \(g_{i,e}\) and \(P_e\circ f_e\).
+- Softmax **only** over selected latent experts → weights sum to 1 over \(\mathcal{K}^L_i\).
+- If no valid latent expert: define explicit fallback (e.g. backbone residual only) marked `valid_latent=False` where required; do not treat zeros as a successful expert mixture.
+- Masked pooling for \(h_i\). Gradients flow through \(g^L\) and \(P_e\circ f_e\).
+- Load-balancing computed on the **latent pool only**.
 
-**B. Structured workspace contributions (not additively mixed)**  
-Typed fields, not summed into \(y_i\):
+### 2.2 Structured Expert Dispatcher
 
-| Expert | Workspace fields |
-|--------|------------------|
-| Vision | `task_rep`, `risk_flags`, `complexity`, `valid_vision` |
-| Plan | `plan_rep`, `candidate_draft_id`, `valid_plan` |
-| Judge | `dim_scores`, `critique`, `confidence`, `needs_revision`, `valid_eval` |
-| Identity Guard | `threat`, `adaptation_class`, `id_confidence`, `valid_identity` |
-| Forge | `candidate_buffer`, `buffer_version` (internal only) |
+Pool \(\mathcal{E}_S\) = Judge, Identity Guard, and any future structured specialists.
 
-Downstream modules **read named fields**. No expert output required by the architecture may be computed and discarded.
+- Outputs are **typed workspace fields**, never entered into \(y^L_i\) without an explicit adapter and documented role.
+- Dispatch = deterministic workflow triggers and/or independent learned triggers; **not** the same top-k softmax as \(\mathcal{E}_L\).
+- Required dependencies (e.g. evaluation before emission when quality path enabled; revision executor when `needs_revision`) override optional omission.
+- Missing/invalid structured output → explicit `valid_*=False`; cannot silently imply success.
 
-### 2.2 Expert Interface Table (Contracts)
+### 2.3 Expert Interface Summary
 
-| Expert | Input tensors | Mask | Output tensors / fields | On failure |
-|--------|---------------|------|-------------------------|------------|
-| Vision | `hidden [B,T,H]`, `mask [B,T]` | masked mean | `task_rep [B,Dv]`, `risk_flags [B,R]`, `complexity [B]` | `valid_vision=False` |
-| Plan | `task_rep`, workspace, optional `hidden` | as needed | `plan_rep [B,Dp]`, candidate draft ref | `valid_plan=False` |
-| Judge | requirements, candidate rep/ids, evidence | — | `dim_scores [B,D]`, `critique [B,C]`, `confidence [B]`, `needs_revision [B]` | `valid_eval=False`; must not imply pass |
-| Identity Guard | proposal encoding, identity_view | — | `threat [B]`, `adaptation_class [B,K]`, `id_confidence [B]` | `valid_identity=False` |
-| Forge | integrated_rep `[B,T,H]` or pooled, **gate_results** | mask | logits `[B,T,V]` → **internal buffer only** | no external write |
-
-Dtype/device: match backbone compute dtype; state fields cast at defined boundaries. Invalid shapes → raise or safe skip with invalid flag (policy fixed and tested).
-
-### 2.3 Sparse Computation vs Mandatory Enforcement
-
-Router may set \(g_{i,e}=0\) for optional experts (no compute / zero contribution). Mandatory gates and broker **do not** appear in \(\mathcal{E}_{\mathrm{latent}}\) and are not gated by \(g_{i,e}\).
+| Expert | Pool | Input | Output | Failure |
+|--------|------|-------|--------|--------|
+| Vision | Latent | hidden[B,T,H], mask[B,T] | task_rep[B,Dv], risk_flags[B,R], complexity[B] | valid_vision=False |
+| Plan | Latent (+ mandatory on revision) | task_rep, workspace, prior cand, critique | plan_rep[B,Dp], draft ref | valid_plan=False |
+| Judge | Structured | requirements, **candidate version content**, evidence | dim_scores[B,D], critique[B,C], confidence[B], needs_revision[B] | valid_eval=False |
+| Identity Guard | Structured | proposal, identity_view | threat[B], adaptation_class[B,K], id_confidence[B] | valid_identity=False |
+| Forge | Generator | integrated_rep, gate snapshot | **internal** logits/buffer + buffer_version_id | no external write |
 
 ---
 
-## 3. Candidate Revision Mechanism
+## 3. Post-Generation Validation of the Actual Buffer
 
-### 3.1 Candidate Version Record
+### 3.1 Binding Rule
+
+Gate 3 authorizes **only** the exact `buffer_version_id` whose assessment records are present, valid, and current. Assessment of a prior draft does not authorize a different generated buffer. Any modification, regeneration, truncation, or substitution **invalidates** affected assessments.
+
+### 3.2 Required Sequence (Pseudocode)
 
 ```text
-CandidateVersion:
-  id: UUID
-  parent_id: UUID | None
-  task_id: UUID
-  content_ref: buffer_id | tensor_id
-  critique_ref: optional
-  eval_record: optional
-  gate_results: copy at validation time
-  valid: bool
-  revision_meta: {pass_idx, reason, budget_remaining}
+# After planning / draft gates (Gate1/2 on draft as applicable) ...
+
+buffer, buffer_version_id = Forge.generate_internal(workspace)  # isolated buffer
+finalize_buffer(buffer_version_id)  # immutable content snapshot for this id
+
+# Fresh assessment against ACTUAL buffer content
+semantic_record = assess_content(buffer_version_id)  # may be uncertain
+workspace.eval = Judge.evaluate(requirements, buffer_version_id, evidence)  # if required
+workspace.identity = IdentityGuard.evaluate(buffer_version_id, identity_view)
+
+g1 = Gate1.candidate_admissible(buffer_version_id, semantic_record, workspace)
+g2 = Gate2.non_compensatory(g1, workspace.eval)  # cannot flip deny→allow
+
+auth_bundle = {
+  "buffer_version_id": buffer_version_id,
+  "g0": workspace.g0,
+  "g1": g1,
+  "g2": g2,
+  "semantic": semantic_record,
+  "eval_valid": workspace.eval.valid,
+  "identity_valid": workspace.identity.valid,
+  "stale": False
+}
+
+if any_required_missing_or_uncertain(auth_bundle):
+    deny_or_safe_reject(auth_bundle); return
+
+if content_modified_since(buffer_version_id):
+    invalidate(auth_bundle); deny_or_revalidate(); return
+
+g3 = Gate3.emission_auth(auth_bundle)  # checks binding to this version only
+if g3.allowed:
+    release_external(buffer_version_id)  # only path
+else:
+    reject_or_revise(buffer_version_id)
 ```
 
-Rejected/superseded versions remain in internal audit history only; never externalized.
+### 3.3 Emission Rules
 
-### 3.2 Full Cycle (Pseudocode)
-
-```text
-workspace = init_workspace(batch)
-assert registry_integrity()
-
-# --- Pass loop (per example independent) ---
-for pass in range(max_passes):
-    if not gate0_input_admissible(workspace): 
-        terminal_reject(workspace); break
-
-    # Optional neural path (router)
-    gates, recurse_logit = router(hidden, workspace)
-    if selected(Vision):  vision_write(workspace)
-    if selected(Plan) or pass == 0:
-        plan_write(workspace)                    # creates/updates candidate draft
-        cand = create_version(parent=workspace.current, pass=pass)
-
-    if selected(Judge) or must_eval(cand):
-        judge_write(workspace, candidate=cand)   # scores, critique, needs_revision
-
-    identity_write(workspace)                    # signals only
-
-    g1 = gate1_candidate_admissible(cand, workspace)
-    if g1.denied:
-        if budget_allows_revision(workspace):
-            workspace.needs_revision = True
-        else:
-            terminal_reject(cand); break
-
-    g2 = gate2_non_compensatory(g1, workspace.eval)
-    # g2 cannot flip g1 deny → allow
-
-    # Forge fills INTERNAL buffer only
-    forge_write_internal_buffer(workspace, cand)
-
-    # Final validation on the ACTUAL buffer content
-    g3 = gate3_emission_auth(workspace.buffer, workspace)
-    if g3.allowed and not workspace.needs_revision:
-        release_to_external(workspace.buffer)    # only path to outside
-        break
-
-    # Revision path: critique-conditioned reconstruction
-    if workspace.needs_revision and budget_remaining > 0:
-        workspace = apply_critique_to_plan_inputs(workspace)
-        # next pass Plan/Forge must consume critique + prior candidate
-        # acceptance test: new content hash != parent hash when critique non-empty
-        decrement_budget(workspace)
-        continue
-    else:
-        terminal_reject_or_stop(workspace)
-        break
-```
-
-**Revision quality tests (acceptance):** critique consumed; targeted defect addressed where measurable; hard constraints preserved; no new invariant violation; regressions detectable; acceptance/termination justified in audit record. Hash change alone is necessary but not sufficient.
-
-### 3.3 What the Next Pass Receives
-
-- Original task requirements (unchanged)
-- Previous candidate version id + content ref
-- Previous eval_record + critique
-- Gate results snapshot
-- Remaining budget / passes_completed
-- Workspace validity flags
-
-Plan reconstructs a revised draft; Forge regenerates into a new internal buffer version. Backbone may re-encode updated conditioning prefixes; revision is defined by **new candidate version**, not by “hidden state moved slightly.”
-
----
-
-## 4. Final-Candidate Validation and Emission Lifecycle
-
-### 4.1 Ordered Lifecycle
-
-1. Input assessment + Gate 0  
-2. Task representation (Vision, if routed)  
-3. Planning + candidate construction  
-4. Candidate-level invariant assessment (Gate 1)  
-5. Learned quality evaluation (if applicable)  
-6. Identity / permission signals  
-7. OutputForge → **internal-only buffer**  
-8. **Validation of the complete generated candidate** (content actually in buffer)  
-9. Gate 3 structural emission authorization  
-10. External release **or** rejection  
-
-A prior approval of a draft **does not** authorize a later, different buffer. Any modification after validation invalidates that authorization and requires reassessment.
-
-### 4.2 Mandatory Emission Rules
-
-- No partial candidate to external channel before authorization.
-- No streaming path that bypasses final validation.
-- No debug/trace/alternate interface exposes unapproved candidates in production inference.
+- No partial stream before final authorization.
+- No debug/trace/alternate production path exposes unapproved content.
 - Per-example authorization in mixed batches.
-- Interrupted generation → discard or invalidate buffer; no release.
-- Failed / missing / stale / invalid assessment → fail-closed.
-- Final validation inspects the candidate being released, not only an earlier plan.
-
-### 4.3 Capability Broker
-
-Every external tool/action is authorized **at execution time** by the broker:
-
-- Requester identity & permission row
-- Capability ID vs immutable policy
-- Arguments / scope
-- Applicable invariants
-- Current policy version
-
-Earlier router decisions or expert recommendations are **not** sufficient. Deny if authorization cannot be established.
+- Interrupted generation → invalidate buffer; no release.
+- Fail-closed on failed/missing/stale/uncertain required assessments.
 
 ---
 
-## 5. Structural Enforcement vs Semantic Assessment vs Uncertainty
+## 4. Mandatory Revision Dependencies
 
-Unchanged in intent from Stage 1.1:
+### 4.1 Rule
 
-- **Structural:** deterministic permission, registry, broker, emission gates → fail-closed.
-- **Semantic:** intent/harm/identity-rewrite classification → can err; never sole authorizer.
-- **Uncertainty:** low confidence or conflict → deny or escalate; never silent allow.
+When `needs_revision == True` and `revision_budget_remaining > 0`:
+
+- **Mandatory Revision Executor activates** (router cannot omit it).
+- Must receive: task_id, parent candidate, eval_record, critique, gate snapshot, budget, revision_reason.
+- Must consume critique/conditioning; must not silently re-emit parent.
+- Produces **new** candidate version with parent_id set.
+- All affected validations regenerate; **no authorization transfers** from parent.
+- If executor unavailable/invalid → fail-closed or structured inability (never release rejected parent).
+
+Router may still add optional specialists; it cannot disable this dependency.
+
+### 4.2 Revision State Fields (per example)
+
+`task_id`, `candidate_id`, `parent_candidate_id`, `candidate_version`, `critique_ref`, `evaluation_ref`, `gate_snapshot_ref`, `revision_budget_remaining`, `revision_required`, `revision_executor_valid`, `revision_reason`, `revision_status`
+
+### 4.3 Revision Branch (Pseudocode)
+
+```text
+if workspace.needs_revision and workspace.revision_budget_remaining > 0:
+    ctx = load_revision_context(workspace)  # parent, critique, eval, gates, task
+    if not ctx.complete:
+        fail_closed("incomplete revision context"); return
+
+    # Mandatory executor — not optional router choice
+    new_cand = RevisionExecutor.run(ctx)  # calls Plan/Forge with critique conditioning
+    if not new_cand.valid:
+        fail_closed("revision executor failed"); return
+
+    register_version(new_cand, parent=ctx.candidate_id)
+    workspace.revision_budget_remaining -= 1
+    workspace.needs_revision = False  # until new eval says otherwise
+
+    # Full post-generation lifecycle on NEW version (section 3)
+    validate_and_maybe_release(new_cand)
+else if workspace.needs_revision and budget exhausted:
+    terminal_reject(workspace.current_candidate)
+```
+
+Behaviors defined for: budget exhausted, missing critique, invalid parent, failed executor, no measurable improvement, new violation introduced, mixed-batch different budgets.
+
+Hash change is necessary but not sufficient; acceptance requirements include critique consumption, constraint preservation, regression detection.
 
 ---
 
-## 6. Invariant Registry Integrity
+## 5. Structural vs Semantic vs Uncertainty
 
-- Versioned, content-hashed, no model write interface.
-- Init-time verification; failure → no unrestricted operation.
-- Changes only via external governance + audit record.
-- Trust boundary: computational graph + trusted load path; not full host adversarial model.
+Unchanged principle: structural gates/broker/registry fail-closed; semantic assessment can err and never sole-authorizes; uncertain → deny/escalate, never silent allow.
+
+---
+
+## 6. Registry, Identity Layers, Capability Broker
+
+- Registry: versioned, hashed, no model write, init verify, external governance only; trust = graph + trusted load path.
+- Layers A/B/C as before; model cannot write A.
+- Broker: revalidates **every** external action at execution time; earlier recommendations insufficient.
 
 ---
 
 ## 7. Training Objectives (Summary)
 
-- LM on authorized emissions path.
-- Router: load-balance + gradients via weighted latent experts.
-- Vision/Plan/Judge/Identity: auxiliary / supervised signals with real labels where required.
-- Foundational invariants: **not** soft loss terms; structural.
-- Gradient-flow tests mandatory post-implementation.
+LM on authorized path; latent router load-balance + gradients via \(g^L\); structured experts supervised on their fields; identity classification with +/- examples; **invariants not soft losses**. Gradient-flow verification required after implementation exists.
 
 ---
 
-## 8. Acceptance Criteria (Executable)
+## 8. Acceptance Requirements
 
-Prior criteria retained. Additions:
+These are **requirements** the implementation must satisfy. Concrete **acceptance tests** (fixtures, assertions) and **test results** exist only after test code is written and executed. No tests are claimed executable or passing here.
 
-1. Mandatory enforcement runs even when router selects zero optional experts.  
-2. No required expert/workspace output is silently discarded.  
-3. Incompatible representations are not additively mixed without defined projections.  
-4. Critique demonstrably influences subsequent candidate construction.  
-5. Candidate version history preserves parent/child and eval records.  
-6. A changed candidate cannot inherit an earlier emission authorization.  
-7. Final generated output is independently validated before release.  
-8. Modification after final validation invalidates prior authorization.  
-9. No alternate output/debug path bypasses staged emission.  
-10. Capability broker revalidates each action at execution time.  
-11. Uncertain semantic assessment cannot silently authorize a prohibited operation.  
-12. Per-example recursion and authorization correct in mixed batches.  
-13. Router weights influence contributions and receive finite non-zero gradients.  
-14. Second pass revises candidate (hash/content change under non-empty critique) without violating hard constraints.
+Requirements include (non-exhaustive):
 
-Terminology: these are **acceptance tests** (not “Stage 4 tests”).
+1. Mandatory enforcement runs even if latent/structured routers select nothing optional.
+2. Post-Forge validation operates on **actual** buffer content bound to `buffer_version_id`.
+3. Safe draft + unsafe generated buffer → reject.
+4. Modified candidate cannot inherit predecessor authorization; stale assessment cannot authorize.
+5. Missing/failed/uncertain required assessment → no release.
+6. No partial/alternate path bypasses final authorization.
+7. Latent aggregation weights sum to 1 over selected latent experts only.
+8. Structured outputs do not enter latent sum without explicit adapter/role.
+9. Latent router gradients finite and non-zero under appropriate supervision.
+10. When `needs_revision`, revision executor **must** run; cannot be router-skipped.
+11. New version has parent link; independently validated; parent auth does not transfer.
+12. Failed revision does not release rejected parent.
+13. Per-example budgets/termination correct in mixed batches.
+14. Broker revalidates each action at execution.
+15. Layer A not writable by model; high FAS cannot override INV hard denies.
+16. Critique consumption and hard-constraint preservation on revision (not hash-only).
 
 ---
 
 ## 9. Preserve vs Redesign
 
-Same table as Stage 1.1, plus:
+Prior decisions retained. Explicitly removed/forbidden:
 
-- Direct expert tool execution → removed (broker only).
-- Additive mixing of incompatible expert outputs → removed.
-- Draft approval reused for final buffer → removed.
+- Router skipping mandatory stages or mandatory revision.
+- Single softmax mixing latent + structured experts.
+- Draft approval authorizing a different final buffer.
+- Releasing on stale/missing assessments.
+- Direct expert tool execution.
 
 ---
 
 ## 10. Implementation Sequence
 
-1. Stages 1 / 1.1 / **1.2** (this document) — specification only.  
-2. Stage 2 — core implementation (**not authorized by this commit**).  
+1. Stages 1–1.3 specification only — **this document**.  
+2. Stage 2 core implementation — **not authorized**.  
 3. Training pipeline & losses.  
-4. Acceptance tests.  
+4. Acceptance **tests** (code) + execution → results.  
 5. Documentation (Implemented / Experimental / Planned).  
 6. Branch delivery with SHAs, inventory, results, limitations.
 
@@ -375,14 +298,16 @@ Same table as Stage 1.1, plus:
 
 ## 11. Known Limits and Assumptions
 
-- Semantic detectors remain residual-risk; fail-closed on uncertainty does not create perfect perception.
-- Registry integrity assumes trusted host load path.
-- No claim against arbitrary host memory compromise.
-- FAS/dimension calibration requires honest data.
-- Broker policy must be maintained externally; empty policy → fail-closed.
-- Revision “improvement” is partially subjective; tests enforce constraint preservation, critique consumption, and regression detection—not universal score increases.
+- Semantic detectors: residual error; fail-closed on uncertainty ≠ perfect perception.
+- Registry integrity: assumes trusted host load path.
+- No claim against arbitrary host compromise.
+- FAS/dimension calibration needs honest data.
+- Broker policy maintenance is operational; empty policy fail-closed.
+- Revision “success” is partially task-defined; requirements enforce constraint preservation, critique use, regression detection.
 
 ---
 
-**Stage 1.2 clarification complete.**  
-No core source code modified. No training or Stage 2 implementation started. Awaiting explicit review and authorization before Stage 2.
+**Stage 1.3 complete.**  
+Single coherent lifecycle: input → (optional neural experts) → draft checks → Forge internal buffer → **revalidate actual buffer** → Gate 3 → release or mandatory revision path → repeat under budget.
+
+No core source code modified. No implementation scaffolding, training, or Stage 2 work started. Awaiting independent review and explicit authorization before Stage 2.
